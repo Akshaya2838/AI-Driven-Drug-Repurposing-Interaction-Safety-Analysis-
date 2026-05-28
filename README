@@ -1,0 +1,188 @@
+# SafeRepurpose-GNN+DDI
+### AI-Driven Drug Repurposing & Interaction Safety Analysis
+
+A graph neural network pipeline that identifies repurposing candidates for existing drugs and classifies Drug-Drug Interaction (DDI) severity — built on a heterogeneous biomedical knowledge graph fusing PrimeKG, DrugBank, and CTD.
+
+---
+
+## Overview
+
+Drug repurposing — finding new therapeutic uses for approved drugs — is faster and cheaper than de-novo discovery. This project frames repurposing as a **link prediction problem** on a heterogeneous knowledge graph and pairs it with a **multi-class DDI safety classifier** to filter out dangerous drug combinations before surfacing candidate recommendations.
+
+Two models are trained end-to-end:
+
+| Model | Task | Key Metric |
+|---|---|---|
+| `SafeRepurposeGNN` | Drug–Disease link prediction (repurposing) | AUROC **0.9976** |
+| `DDISafetyNet` | Drug–Drug Interaction severity classification | Test Acc **87.7%** |
+
+---
+
+## Results
+
+```
+════════════════════════════════════════════════
+  GNN REPURPOSING — Benchmark Metrics
+════════════════════════════════════════════════
+  AUROC  : 0.9976
+  AUPRC  : 0.9959
+  F1     : 0.9965
+  Best Val Acc : 0.998
+  Test Acc     : 0.996
+
+════════════════════════════════════════════════
+  DDI SAFETY CLASSIFIER
+════════════════════════════════════════════════
+  Test Accuracy : 0.8769
+  Macro F1      : 0.5618
+  Classes       : Safe / Moderate / Severe
+```
+
+---
+
+## Architecture
+
+### 1. SafeRepurposeGNN (Drug Repurposing)
+A **bidirectional heterogeneous GraphSAGE** network with 711,425 parameters:
+- Dual projection heads (drug + disease) with LayerNorm
+- Two-layer bidirectional SAGEConv message passing
+- Bilinear decoder using element-wise product of drug–disease embeddings
+- Trained with BCEWithLogitsLoss + AdamW + CosineAnnealingLR (300 epochs)
+
+### 2. DDISafetyNet (DDI Classification)
+A 4-layer MLP classifier for interaction severity:
+- Input: 4124-dim concatenated drug-pair feature vectors
+- Architecture: Linear(4124→1024) → LN → ReLU → Dropout → Linear(1024→512) → LN → ReLU → Dropout → Linear(512→128) → LN → ReLU → Linear(128→3)
+- **Focal Loss** (γ=2.0) with inverse-frequency alpha weights
+- **SMOTE** oversampling to address class imbalance
+- Threshold tuning on validation set for Severe class recall
+
+---
+
+## Dataset
+
+| Source | Contents | Size |
+|---|---|---|
+| PrimeKG | Biomedical knowledge graph | 981.8 MB |
+| DrugBank XML | 19,856 drugs, SMILES, DDI pairs, targets | 2,568.5 MB |
+| DrugBank Structure Links | SMILES fallback (filled 870 missing) | 5.2 MB |
+| DrugBank Drug Links | ChEMBL / PubChem ID mappings | 2.1 MB |
+| DrugBank Pharmacologically Active | UniProt protein targets (9,904 drugs) | 0.4 MB |
+| CTD Chemicals–Diseases | Chemical–disease associations | 2.2 MB |
+| CTD Genes–Diseases | Gene–disease associations | 0.6 MB |
+
+**Graph statistics after construction:**
+- Train / Val / Test split: 6,571 / 1,408 / 1,409 edges
+- Drug features: 1,031-dim (7 physicochemical props + 1,024-bit Morgan fingerprint, radius=2)
+
+> **Note:** Due to licensing restrictions, raw data files are not included in this repository. See [Data Access](#data-access) below.
+
+---
+
+## Project Structure
+
+```
+drug_project/
+├── data/
+│   ├── kg.csv                          # PrimeKG knowledge graph
+│   ├── full database.xml               # DrugBank full XML
+│   ├── structure links.csv             # DrugBank SMILES
+│   ├── drug links.csv                  # DrugBank ID mappings
+│   ├── pharmacologically_active.csv    # DrugBank UniProt targets
+│   ├── CTD_curated_chemicals_diseases.csv.gz
+│   ├── CTD_curated_genes_diseases.csv.gz
+│   ├── drugs.csv                       # Extracted drug table (generated)
+│   └── hetero_graph.pt                 # Processed PyG graph (generated)
+├── outputs/
+│   ├── gnn_model.pt                    # Saved GNN weights
+│   ├── ddi_model.pt                    # Saved DDI classifier weights
+│   ├── full_training_dashboard.png     # Training curves + evaluation plots
+│   └── metrics.json                    # Final benchmark metrics
+└── AI_drug_project_final.ipynb         # Main notebook (15 cells)
+```
+
+---
+
+## Pipeline (Cell-by-Cell)
+
+| Cell | Description |
+|---|---|
+| 1 | Mount Google Drive, verify data files |
+| 2 | Install dependencies (rdkit, torch, torch_geometric, etc.) |
+| 3 | Parse DrugBank XML — extract 19,856 drugs, SMILES, DDI, targets |
+| 4–6 | Build heterogeneous knowledge graph with PrimeKG + CTD |
+| 7 | Compute physicochemical features (QED, MW, logP, HBD, HBA, TPSA, RotBonds) |
+| 8 | Generate 1024-bit Morgan fingerprints with RDKit; update graph node features |
+| 9 | Train/val/test split with negative sampling |
+| 10 | Train SafeRepurposeGNN (300 epochs, Tesla T4 GPU) |
+| 11 | Build DDI feature matrix from drug-pair embeddings |
+| 12 | Train DDISafetyNet with Focal Loss + SMOTE + threshold tuning |
+| 13 | Patient profiling — generate repurposing reports for 3 disease profiles |
+| 14 | Unified metrics dashboard (ROC/AUC, confusion matrix, training curves) |
+
+---
+
+## Installation
+
+```bash
+# Clone the repo
+git clone https://github.com/<your-username>/safe-repurpose-gnn.git
+cd safe-repurpose-gnn
+
+# Install dependencies
+pip install torch torch_geometric rdkit pubchempy scikit-learn \
+            matplotlib seaborn lxml imbalanced-learn
+```
+
+**Recommended runtime:** Google Colab with T4 GPU (tested on PyTorch 2.10.0+cu128)
+
+---
+
+## Usage
+
+1. Place data files in `drug_project/data/` (see [Data Access](#data-access))
+2. Open `AI_drug_project_final.ipynb` in Google Colab
+3. Run all cells sequentially (Cell 1 → Cell 14)
+4. Outputs (model weights, plots, metrics) are saved to `drug_project/outputs/`
+
+To run inference for a specific patient profile, edit the `PATIENTS` list in Cell 13:
+
+```python
+PATIENTS = [
+    {
+        'name'          : 'Patient A',
+        'target_disease': 'breast cancer',
+        'current_meds'  : ['Warfarin', 'Metformin', 'Lisinopril'],
+        'age'           : 58,
+        'weight_kg'     : 72,
+        'notes'         : 'Post-surgery, hormone receptor positive',
+    },
+]
+```
+
+---
+
+## Data Access
+
+| Dataset | License | Link |
+|---|---|---|
+| PrimeKG | CC BY 4.0 | [Harvard Dataverse](https://dataverse.harvard.edu/dataset.xhtml?persistentId=doi:10.7910/DVN/IXA7BM) |
+| DrugBank | Academic / Commercial | [drugbank.com](https://go.drugbank.com/releases/latest) |
+| CTD | Free for research | [ctdbase.org](https://ctdbase.org/downloads/) |
+
+---
+
+## Tech Stack
+
+- **Deep Learning:** PyTorch 2.10, PyTorch Geometric
+- **Cheminformatics:** RDKit (Morgan fingerprints, QED, physicochemical descriptors)
+- **Graph Construction:** NetworkX, PrimeKG, DrugBank XML (lxml)
+- **Class Imbalance:** imbalanced-learn (SMOTE), Focal Loss
+- **Evaluation:** scikit-learn (AUROC, AUPRC, F1, confusion matrix)
+- **Visualisation:** Matplotlib, Seaborn
+- **Platform:** Google Colab (Tesla T4 GPU)
+
+---
+
+## License
+This project is released under the MIT License. Data sources are subject to their own respective licenses — see [Data Access](#data-access).
